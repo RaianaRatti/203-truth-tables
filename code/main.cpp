@@ -10,6 +10,10 @@
 #include <SDL.h>
 #include <SDL_image.h>
 
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+#endif
+
 #include <algorithm>
 #include <cmath>
 #include <random>
@@ -124,20 +128,6 @@ struct Group {
         s += result() ? 'T' : 'F';
         return s;
     }
-
-    std::string sentence() const {
-        static const char* words[] = {" AND ", " OR ", " IMPLIES ", " IFF "};
-        std::string s;
-        if (op == Op::Not) {
-            s = a ? "NOT TRUE" : "NOT FALSE";
-        } else {
-            s = a ? "TRUE" : "FALSE";
-            s += words[static_cast<int>(op)];
-            s += b ? "TRUE" : "FALSE";
-        }
-        s += result() ? " IS TRUE" : " IS FALSE";
-        return s;
-    }
 };
 
 struct Platform {
@@ -182,7 +172,6 @@ struct Game {
     int best = 0;
     std::string deathTitle;
     std::string deathExpr;
-    std::string deathSentence;
 
 
     void reset() {
@@ -200,7 +189,6 @@ struct Game {
         score = 0;
         deathTitle.clear();
         deathExpr.clear();
-        deathSentence.clear();
         spawnUntil(W + 300);
     }
 
@@ -273,7 +261,6 @@ struct Game {
         deathTitle = title;
         if (cause) {
             deathExpr = cause->expr();
-            deathSentence = cause->sentence();
         }
     }
 
@@ -349,7 +336,6 @@ struct Game {
                         jumps = 0;
                         deathTitle = "IT VANISHED!";
                         deathExpr = g->expr();
-                        deathSentence = g->sentence();
                     }
                 }
             } else if (y + PLAYER_R > top + 2) {
@@ -596,15 +582,10 @@ void drawTitle(SDL_Renderer* r, bool bookHover) {
 }
 
 void drawGameOver(SDL_Renderer* r, const Game& g) {
-    drawPanel(r, 230, 330);
+    drawPanel(r, 230, 220);
     font::drawTextCentered(r, g.deathTitle, W / 2, 260, 5, BAD);
-    if (!g.deathExpr.empty()) {
-        font::drawTextCentered(r, g.deathExpr, W / 2, 330, 5, WHITE);
-        font::drawTextCentered(r, g.deathSentence, W / 2, 385, 2, OUTLINE);
-    }
-    font::drawTextCentered(r, "SCORE " + std::to_string(g.score), W / 2, 430, 3, WHITE);
-    font::drawTextCentered(r, "BEST " + std::to_string(g.best), W / 2, 470, 3, WHITE);
-    font::drawTextCentered(r, "PRESS SPACE TO RETRY", W / 2, 520, 2, GOOD);
+    if (!g.deathExpr.empty()) font::drawTextCentered(r, g.deathExpr, W / 2, 330, 5, WHITE);
+    font::drawTextCentered(r, "SCORE " + std::to_string(g.score), W / 2, 400, 3, WHITE);
 }
 
 void drawHud(SDL_Renderer* r, const Game& g) {
@@ -621,11 +602,100 @@ void drawHud(SDL_Renderer* r, const Game& g) {
     }
 }
 
-std::string assetPath(const std::string& rel) {
+// Images live in truth-tables/images/ on desktop; the web build preloads them into /images/.
+std::string imagePath(const std::string& name) {
+#ifdef __EMSCRIPTEN__
+    return "/images/" + name;
+#else
     char* base = SDL_GetBasePath();
-    std::string path = base ? std::string(base) + rel : rel;
+    std::string path = (base ? std::string(base) : std::string()) + "../images/" + name;
     SDL_free(base);
     return path;
+#endif
+}
+
+struct App {
+    SDL_Window* window = nullptr;
+    SDL_Renderer* renderer = nullptr;
+    SDL_Texture* background = nullptr;
+    SDL_Rect bgSrc{0, 0, 0, 0};
+    SDL_Texture* sprite = nullptr;
+    Game game;
+    Uint64 last = 0;
+    bool running = true;
+    bool bookHover = false;
+};
+
+void frame(App& app) {
+    Game& game = app.game;
+    SDL_Renderer* renderer = app.renderer;
+
+    SDL_Event e;
+    while (SDL_PollEvent(&e)) {
+        if (e.type == SDL_QUIT) app.running = false;
+        if (e.type == SDL_KEYDOWN && !e.key.repeat) {
+            switch (e.key.keysym.sym) {
+                case SDLK_ESCAPE:
+                    if (game.mode == Mode::Rules) {
+                        game.mode = Mode::Title;
+                    } else {
+                        app.running = false;
+                    }
+                    break;
+                case SDLK_r:
+                    if (game.mode == Mode::Title) game.mode = Mode::Rules;
+                    break;
+                case SDLK_SPACE:
+                case SDLK_UP:
+                case SDLK_w: game.jump(); break;
+                default: break;
+            }
+        }
+        if (e.type == SDL_MOUSEMOTION) app.bookHover = overBook(e.motion.x, e.motion.y);
+        if (e.type == SDL_MOUSEBUTTONDOWN) {
+            if (game.mode == Mode::Title && overBook(e.button.x, e.button.y)) {
+                game.mode = Mode::Rules;
+            } else {
+                game.jump();
+            }
+        }
+    }
+
+    Uint64 now = SDL_GetPerformanceCounter();
+    float dt = static_cast<float>(now - app.last) / SDL_GetPerformanceFrequency();
+    app.last = now;
+    game.update(std::min(dt, 1.0f / 30.0f));
+
+    if (app.background) {
+        SDL_RenderCopy(renderer, app.background, &app.bgSrc, nullptr);
+    } else {
+        SDL_SetRenderDrawColor(renderer, 10, 30, 55, 255);
+        SDL_RenderClear(renderer);
+    }
+
+    if (game.mode == Mode::Playing || game.mode == Mode::GameOver) {
+        SDL_FRect startRc{game.start.x, game.start.top, game.start.w, H - game.start.top + 10};
+        SDL_SetRenderDrawColor(renderer, 8, 10, 16, 255);
+        SDL_RenderFillRectF(renderer, &startRc);
+        SDL_SetRenderDrawColor(renderer, OUTLINE.r, OUTLINE.g, OUTLINE.b, 255);
+        outlineRect(renderer, startRc, 2);
+
+        for (const auto& g : game.groups) drawGroup(renderer, g);
+        drawPlayer(renderer, app.sprite, game);
+
+        for (const auto& p : game.popups) {
+            SDL_Color c = p.color;
+            c.a = a8(255 * (1 - p.t / 1.4f));
+            font::drawTextCentered(renderer, p.text, static_cast<int>(p.x), static_cast<int>(p.y), 3, c);
+        }
+        drawHud(renderer, game);
+    }
+
+    if (game.mode == Mode::Title) drawTitle(renderer, app.bookHover);
+    if (game.mode == Mode::Rules) drawRules(renderer);
+    if (game.mode == Mode::GameOver) drawGameOver(renderer, game);
+
+    SDL_RenderPresent(renderer);
 }
 
 }  // namespace
@@ -643,7 +713,7 @@ int main(int, char*[]) {
     SDL_RenderSetLogicalSize(renderer, W, H);
     SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
 
-    SDL_Texture* background = IMG_LoadTexture(renderer, assetPath("../images/mountain.png").c_str());
+    SDL_Texture* background = IMG_LoadTexture(renderer, imagePath("mountain.png").c_str());
     if (!background) SDL_Log("No background: %s", IMG_GetError());
     // The image is portrait; show a full-width band of it centered on the mountains.
     SDL_Rect bgSrc{0, 0, 0, 0};
@@ -654,82 +724,23 @@ int main(int, char*[]) {
         bgSrc.h = bandH;
     }
     // Drop a PNG here to replace the placeholder blob.
-    SDL_Texture* sprite = IMG_LoadTexture(renderer, assetPath("../images/player.png").c_str());
+    SDL_Texture* sprite = IMG_LoadTexture(renderer, imagePath("player.png").c_str());
 
-    Game game;
-    game.reset();
+    static App app;  // static: outlives main() when the browser drives the loop
+    app.window = window;
+    app.renderer = renderer;
+    app.background = background;
+    app.bgSrc = bgSrc;
+    app.sprite = sprite;
+    app.game.reset();
+    app.last = SDL_GetPerformanceCounter();
 
-    Uint64 last = SDL_GetPerformanceCounter();
-    bool running = true;
-    bool bookHover = false;
-    while (running) {
-        SDL_Event e;
-        while (SDL_PollEvent(&e)) {
-            if (e.type == SDL_QUIT) running = false;
-            if (e.type == SDL_KEYDOWN && !e.key.repeat) {
-                switch (e.key.keysym.sym) {
-                    case SDLK_ESCAPE:
-                        if (game.mode == Mode::Rules) {
-                            game.mode = Mode::Title;
-                        } else {
-                            running = false;
-                        }
-                        break;
-                    case SDLK_r:
-                        if (game.mode == Mode::Title) game.mode = Mode::Rules;
-                        break;
-                    case SDLK_SPACE:
-                    case SDLK_UP:
-                    case SDLK_w: game.jump(); break;
-                    default: break;
-                }
-            }
-            if (e.type == SDL_MOUSEMOTION) bookHover = overBook(e.motion.x, e.motion.y);
-            if (e.type == SDL_MOUSEBUTTONDOWN) {
-                if (game.mode == Mode::Title && overBook(e.button.x, e.button.y)) {
-                    game.mode = Mode::Rules;
-                } else {
-                    game.jump();
-                }
-            }
-        }
-
-        Uint64 now = SDL_GetPerformanceCounter();
-        float dt = static_cast<float>(now - last) / SDL_GetPerformanceFrequency();
-        last = now;
-        game.update(std::min(dt, 1.0f / 30.0f));
-
-        if (background) {
-            SDL_RenderCopy(renderer, background, &bgSrc, nullptr);
-        } else {
-            SDL_SetRenderDrawColor(renderer, 10, 30, 55, 255);
-            SDL_RenderClear(renderer);
-        }
-
-        if (game.mode == Mode::Playing || game.mode == Mode::GameOver) {
-            SDL_FRect startRc{game.start.x, game.start.top, game.start.w, H - game.start.top + 10};
-            SDL_SetRenderDrawColor(renderer, 8, 10, 16, 255);
-            SDL_RenderFillRectF(renderer, &startRc);
-            SDL_SetRenderDrawColor(renderer, OUTLINE.r, OUTLINE.g, OUTLINE.b, 255);
-            outlineRect(renderer, startRc, 2);
-
-            for (const auto& g : game.groups) drawGroup(renderer, g);
-            drawPlayer(renderer, sprite, game);
-
-            for (const auto& p : game.popups) {
-                SDL_Color c = p.color;
-                c.a = a8(255 * (1 - p.t / 1.4f));
-                font::drawTextCentered(renderer, p.text, static_cast<int>(p.x), static_cast<int>(p.y), 3, c);
-            }
-            drawHud(renderer, game);
-        }
-
-        if (game.mode == Mode::Title) drawTitle(renderer, bookHover);
-        if (game.mode == Mode::Rules) drawRules(renderer);
-        if (game.mode == Mode::GameOver) drawGameOver(renderer, game);
-
-        SDL_RenderPresent(renderer);
-    }
+#ifdef __EMSCRIPTEN__
+    // The browser owns the loop; Esc/quit do nothing on the web.
+    emscripten_set_main_loop_arg([](void* arg) { frame(*static_cast<App*>(arg)); }, &app, 0, true);
+#else
+    while (app.running) frame(app);
+#endif
 
     if (sprite) SDL_DestroyTexture(sprite);
     if (background) SDL_DestroyTexture(background);

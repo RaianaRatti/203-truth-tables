@@ -8,7 +8,19 @@ truth-tables: main.cpp font.h
 run: truth-tables
 	./truth-tables
 
+# Browser build (needs Emscripten: brew install emscripten). Output goes to
+# ../web/, which Cloudflare serves (see ../wrangler.jsonc). Commit it after building.
+WEB_DIR := ../web
+WEB_IMAGES := $(wildcard ../images/mountain.png ../images/player.png)
+EMFLAGS := -std=c++17 -O2 -sUSE_SDL=2 -sUSE_SDL_IMAGE=2 -sSDL2_IMAGE_FORMATS='["png"]' \
+	-sALLOW_MEMORY_GROWTH=1 --shell-file shell.html \
+	$(foreach img,$(WEB_IMAGES),--preload-file $(img)@/images/$(notdir $(img)))
+
+web: main.cpp font.h shell.html $(WEB_IMAGES)
+	mkdir -p $(WEB_DIR)
+	em++ $(EMFLAGS) main.cpp -o $(WEB_DIR)/index.html
+
 clean:
 	rm -f truth-tables
 
-.PHONY: run clean
+.PHONY: run web clean

@@ -1,0 +1,9 @@
+// Cloudflare serves the prebuilt browser version of the game from web/.
+// Rebuild it with `make web` in code/ and commit web/ before pushing.
+{
+  "name": "203-truth-tables",
+  "compatibility_date": "2026-12-01",
+  "assets": {
+    "directory": "./web"
+  }
+}
