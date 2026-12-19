@@ -614,6 +614,20 @@ std::string imagePath(const std::string& name) {
 #endif
 }
 
+// On the web a failed start otherwise leaves a blank page, so say what happened.
+void reportStartupFailure(const char* what) {
+    SDL_Log("%s failed: %s", what, SDL_GetError());
+#ifdef __EMSCRIPTEN__
+    EM_ASM({
+        var msg = document.createElement('p');
+        msg.textContent = "Your browser couldn't start the game's graphics. " +
+                          "Try a recent Chrome or Firefox with hardware acceleration turned on.";
+        msg.style.cssText = 'color:#e8eefc;font:18px sans-serif;text-align:center;max-width:32em;padding:16px';
+        document.body.replaceChildren(msg);
+    });
+#endif
+}
+
 struct App {
     SDL_Window* window = nullptr;
     SDL_Renderer* renderer = nullptr;
@@ -709,7 +723,20 @@ int main(int, char*[]) {
 
     SDL_Window* window = SDL_CreateWindow("Truth Tables", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, W, H,
                                           SDL_WINDOW_ALLOW_HIGHDPI);
+    if (!window) {
+        reportStartupFailure("SDL_CreateWindow");
+        return 1;
+    }
     SDL_Renderer* renderer = SDL_CreateRenderer(window, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
+    // No GPU / WebGL (school laptops, headless browsers): fall back to the software renderer.
+    if (!renderer) {
+        SDL_Log("Accelerated renderer unavailable (%s); using software", SDL_GetError());
+        renderer = SDL_CreateRenderer(window, -1, SDL_RENDERER_SOFTWARE);
+    }
+    if (!renderer) {
+        reportStartupFailure("SDL_CreateRenderer");
+        return 1;
+    }
     SDL_RenderSetLogicalSize(renderer, W, H);
     SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
 
