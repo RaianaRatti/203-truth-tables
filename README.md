@@ -10,11 +10,6 @@ Pillars scroll toward you in pairs. Solid pillars are **true**, see-through pill
 
 ## Run
 
-Requires SDL2 and SDL2_image (`brew install sdl2 sdl2_image`).
+Try it out!
 
-```
-cd code
-make run
-```
-
-Space, click, or Up to jump (twice for a double jump).
+https://203-truth-tables.raianaratti.workers.dev/
