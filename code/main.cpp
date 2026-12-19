@@ -263,7 +263,7 @@ struct Game {
     }
 
     void addPopup(const Group& g) {
-        popups.push_back({g.expr(), g.x + g.width() / 2, g.top - 50, 0, g.result() ? GOOD : BAD});
+        popups.push_back({g.expr(), g.x + g.width() / 2, g.top - 95, 0, g.result() ? GOOD : BAD});
     }
 
     void die(const std::string& title, const Group* cause) {
@@ -643,7 +643,7 @@ int main(int, char*[]) {
     SDL_RenderSetLogicalSize(renderer, W, H);
     SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
 
-    SDL_Texture* background = IMG_LoadTexture(renderer, assetPath("../background/mountain.png").c_str());
+    SDL_Texture* background = IMG_LoadTexture(renderer, assetPath("../images/mountain.png").c_str());
     if (!background) SDL_Log("No background: %s", IMG_GetError());
     // The image is portrait; show a full-width band of it centered on the mountains.
     SDL_Rect bgSrc{0, 0, 0, 0};
@@ -654,7 +654,7 @@ int main(int, char*[]) {
         bgSrc.h = bandH;
     }
     // Drop a PNG here to replace the placeholder blob.
-    SDL_Texture* sprite = IMG_LoadTexture(renderer, assetPath("../sprites/player.png").c_str());
+    SDL_Texture* sprite = IMG_LoadTexture(renderer, assetPath("../images/player.png").c_str());
 
     Game game;
     game.reset();
