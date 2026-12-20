@@ -1,18 +1,5 @@
-// Truth Tables — EECS 203 game, level 1.
-//
-// Pairs of pillars scroll toward you. A solid pillar is TRUE, a hollow
-// (translucent) pillar is FALSE. Between them is an operator:
-//   OR  (∨): the pair stays if at least one pillar is TRUE.
-//   AND (∧): the pair stays only if both pillars are TRUE.
-// Land on pairs that evaluate to TRUE. Pairs that evaluate to FALSE vanish
-// under your feet, so jump over them. You can double jump.
-
 #include <SDL.h>
 #include <SDL_image.h>
-
-#ifdef __EMSCRIPTEN__
-#include <emscripten.h>
-#endif
 
 #include <algorithm>
 #include <cmath>
@@ -24,69 +11,81 @@
 
 namespace {
 
-constexpr int W = 960;
-constexpr int H = 810;
+constexpr int W = 960; // width of screen
+constexpr int H = 810; // height of screen
 
-constexpr float SPEED = 330.0f;  // constant, so pair spacing always matches the jump
-constexpr int MAX_JUMPS = 2;
+constexpr float SPEED = 330.0f; // speed
+constexpr int MAX_JUMPS = 2; // max jumps
 
-constexpr float PLAYER_X = 200.0f;
-constexpr float PLAYER_R = 18.0f;
+constexpr float PLAYER_X = 200.0f; // player x-pos
+constexpr float PLAYER_R = 18.0f; // player y-pos
 
-constexpr float PILLAR_W = 52.0f;
-constexpr float INNER_GAP = 48.0f;  // where the operator sits
-constexpr float GROUP_W = PILLAR_W * 2 + INNER_GAP;
-constexpr float NOT_W = 84.0f;  // NOT is a single, wider pole
-constexpr float GROUP_GAP = 150.0f;  // between two pairs at the same height
+constexpr float PILLAR_W = 52.0f; // pillar width
+constexpr float INNER_GAP = 48.0f;  // gap between pillars (where operator sits)
+constexpr float GROUP_W = PILLAR_W * 2 + INNER_GAP; // total width
+constexpr float NOT_W = 84.0f;  // NOT --> single, wider pole
+constexpr float GROUP_GAP = 150.0f; // gap between two groups
 
-// The jump is derived from the spacing: a single jump travels exactly
-// GROUP_GAP + half a pair. Jump from the middle of a pair and you land on the
-// start of the next one; jump from the end and you land on its middle. Where
-// you land depends only on where you jumped, so nothing drifts over time.
-// (Pairs at different heights get their gap adjusted to keep this true.)
+// Jump at middle of pair --> land on start of next one
+// Jump at end of pair --> land in middle of next one
+// Pairs at different heights get gap adjusted to keep this true
 constexpr float JUMP_HEIGHT = 110.0f;
-constexpr float JUMP_DIST = GROUP_GAP + GROUP_W / 2;
-constexpr float AIR_TIME = JUMP_DIST / SPEED;
-constexpr float GRAVITY = 8 * JUMP_HEIGHT / (AIR_TIME * AIR_TIME);
-constexpr float JUMP_V = GRAVITY * AIR_TIME / 2;
-// The mid-air jump is stronger so a double jump clears a whole FALSE pair.
-constexpr float AIR_JUMP_V = JUMP_V * 1.6f;
+constexpr float JUMP_DIST = GROUP_GAP + GROUP_W / 2; // single jump
+constexpr float AIR_TIME = JUMP_DIST / SPEED; // time in air
+constexpr float GRAVITY = 8 * JUMP_HEIGHT / (AIR_TIME * AIR_TIME); // gravity
+constexpr float JUMP_V = GRAVITY * AIR_TIME / 2; // jump initial velocity
+constexpr float AIR_JUMP_V = JUMP_V * 1.6f; // second jump initial velocity
 
-// Land on a FALSE pair and it blinks BLINK_COUNT times, then drops away.
+// False pair --> blinks BLINK_COUNT times + drops away
 constexpr int BLINK_COUNT = 2;
-constexpr float BLINK_PERIOD = 0.18f;  // seconds per on/off cycle
-constexpr float MIN_TOP = 440.0f;
-constexpr float MAX_TOP = 680.0f;
+constexpr float BLINK_PERIOD = 0.18f; // seconds per on/off cycle
+constexpr float MIN_TOP = 440.0f; // min pillar height
+constexpr float MAX_TOP = 680.0f; // max pillar height
 constexpr float MAX_STEP = 40.0f;  // max height change between neighbors
 
+// ∨, ∧, → are not single char in C++ (take several bytes each so font can't look them up one character at a time)
 constexpr char OR_SYM = '\x01';
 constexpr char AND_SYM = '\x02';
 constexpr char IMPLIES_SYM = '\x03';
 constexpr char IFF_SYM = '\x04';
 constexpr char NOT_SYM = '\x05';
 
-const SDL_Color WHITE{235, 242, 255, 255};
-const SDL_Color OUTLINE{170, 210, 255, 255};
-const SDL_Color GOOD{120, 255, 170, 255};
-const SDL_Color BAD{255, 110, 110, 255};
+const SDL_Color WHITE{235, 242, 255, 255}; // text
+const SDL_Color OUTLINE{170, 210, 255, 255}; // light blue, accents
+const SDL_Color GOOD{120, 255, 170, 255}; // true
+const SDL_Color BAD{255, 110, 110, 255}; // false
 
-enum class Op { And, Or, Implies, Iff, Not };  // Not uses only `a`
+// Each pair (Group) stores two true/false values (a and b), except Not only stores a
+enum class Op {And, Or, Implies, Iff, Not}; 
 
 struct Group {
-    float x;
-    float top;
-    bool a, b;
-    Op op;
-    enum class State { Pending, Stayed, Blinking, Vanishing } state = State::Pending;
-    float fade = 1.0f;  // alpha multiplier while vanishing
-    float sink = 0.0f;  // how far it has dropped while vanishing
-    float blinkTime = 0.0f;
-    bool scored = false;
+    float x; // how far from left edge of Group starts (in pixels)
+    float top; // how far down top of window pair's top surface is (in pixels)
+    bool a; // True / False
+    bool b; // True / False
+    Op op; // operator
 
+    enum class State {Pending, Stayed, Blinking, Vanishing};
+    State state = State::Pending;
+
+    float fade = 1.0f; // alpha multiplier, how visible pair is
+    float sink = 0.0f; // how many pixels the pair has dropped
+    float blinkTime = 0.0f; // counts up while pair blinks (in seconds)
+    bool scored = false; // whether point was counted for it
+
+    // Returns whether a pair should look "on" (non-blinking) right now - false pair is on for first half of BLINK_PERIOD
     bool blinkOn() const {
-        return state != State::Blinking || std::fmod(blinkTime, BLINK_PERIOD) < BLINK_PERIOD / 2;
+        if (state != State::Blinking) {
+            return true;
+        }
+
+        float timeInCycle = std::fmod(blinkTime, BLINK_PERIOD); // % (remainder) for decimals (float mod)
+        bool inFirstHalf = timeInCycle < BLINK_PERIOD / 2;
+        
+        return inFirstHalf;
     }
 
+    // result of operator
     bool result() const {
         switch (op) {
             case Op::And: return a && b;
@@ -97,10 +96,27 @@ struct Group {
         }
         return false;
     }
-    float width() const { return op == Op::Not ? NOT_W : GROUP_W; }
-    float right() const { return x + width(); }
-    bool solid() const { return state != State::Vanishing; }
 
+    // returns how wide the pair is (in pixels) - basically, a NOT will be different
+    float width() const { 
+        if (op == Op::Not) {
+            return NOT_W;
+        } else {
+            return GROUP_W;
+        }
+    }
+
+    // returns the location of the right edge of the pair (in pixels)
+    float right() const { 
+        return x + width();
+    }
+
+    // returns whether the pair is solid
+    bool solid() const {
+        return (state != State::Vanishing);
+    }
+
+    // returns symbol
     char symbol() const {
         switch (op) {
             case Op::And: return AND_SYM;
@@ -112,8 +128,11 @@ struct Group {
         return '?';
     }
 
+    // builds text of the pair's logic expression as string so game can display it
+    // Ex: ¬T = F, F → T = T
     std::string expr() const {
         std::string s;
+
         if (op == Op::Not) {
             s += NOT_SYM;
             s += a ? 'T' : 'F';
@@ -124,213 +143,340 @@ struct Group {
             s += ' ';
             s += b ? 'T' : 'F';
         }
+
         s += " = ";
         s += result() ? 'T' : 'F';
+
         return s;
     }
-};
+}; // Group
 
+// Plain starting ledge player begins on
 struct Platform {
-    float x, w, top;
+    float x; // left edge of platform (in pixels)
+    float w; // width in pixels
+    float top; // height of top surface
 };
 
+// One splatter droplet, when you crash into side of pillar
 struct Drop {
-    float x, y, vx, vy, r;
+    float x; // current x-pos
+    float y; // current y-pos
+    float vx; // horizontal speed (randomly between -60 to -280)
+    float vy; // vertical speed (mostly randomly upward, then acted on by gravity)
+    float r; // radius (randomly 2 to 4.5 pixels)
 };
 
+// Floating text after landing on a pair
 struct Popup {
-    std::string text;
-    float x, y, t;
-    SDL_Color color;
+    std::string text; // expression
+    float x, y; // where it's drawn (y shrinks over time, so it floats up over time)
+    float t; // age in seconds, controls fade
+    SDL_Color color; // color (green vs red)
 };
 
-enum class Mode { Title, Rules, Playing, GameOver };
+enum class Mode {Title, Rules, Playing, GameOver};
 
 struct Game {
+
+    // START - TITLE SCREEN
     Mode mode = Mode::Title;
-    std::mt19937 rng{std::random_device{}()};
+    std::mt19937 rng{std::random_device{}()}; // creates game's random number generator (rng) + seeds it with fresh random starting value so each run is differnt
 
     Platform start{};
     std::vector<Group> groups;
     std::vector<Popup> popups;
 
     float y = 0, vy = 0;
-    // Jiggle: a bouncy spring. squash > 0 is flattened, < 0 is stretched tall.
-    float squash = 0, squashVel = 0;
-    float roll = 0;  // rolling angle, for the dot on the rim
+
+    // JIGGLE
+    float squash = 0;           // squash > 0 --> flattened, squash < 0 --> stretched tall
+    float squashVel = 0;
+    float roll = 0;             // rolling angle, for the dot on the rim
     int jumps = MAX_JUMPS;
     bool grounded = false;
-    bool doomed = false;   // stepped on a FALSE pair; falling to defeat
-    bool crashed = false;  // hit a pillar's side; world stops and the ball drops
-    float wallX = 0;       // the side you splatted against
-    float wallStick = 0;   // seconds left stuck to the wall before sliding off
-    std::vector<Drop> drops;  // splatter
+    bool doomed = false;        // stepped on a FALSE pair; falling to defeat
+    bool crashed = false;       // hit a pillar's side; world stops and the ball drops
+    float wallX = 0;            // the side you splatted against
+    float wallStick = 0;        // seconds left stuck to the wall before sliding off
+    std::vector<Drop> drops;    // splatter
     float time = 0;
     float gameOverTimer = 0;
 
     int score = 0;
     int best = 0;
+
     std::string deathTitle;
     std::string deathExpr;
 
-
+    // RESET
     void reset() {
-        start = {-20, PLAYER_X + 260, 600};
-        groups.clear();
-        popups.clear();
-        y = start.top - PLAYER_R;
-        vy = 0;
-        squash = squashVel = 0;
+        start = {-20, PLAYER_X + 260, 600}; // platform_X_pos, platform_width, platform_top
+        groups.clear(); // curerntly existing + lined up pairs cleared
+        popups.clear(); // all popups cleared
+        y = start.top - PLAYER_R; // player y reset
+        vy = 0; // player vy reset
+        squash = squashVel = 0; // squash reset
         jumps = MAX_JUMPS;
-        grounded = true;
+        grounded = true; // player on platform again
         doomed = false;
         crashed = false;
-        drops.clear();
+        drops.clear(); // no splatters
         score = 0;
         deathTitle.clear();
         deathExpr.clear();
         spawnUntil(W + 300);
     }
 
+    // keeps creating new pairs, until last one reaches past the x position - limit (to the right)
     void spawnUntil(float limit) {
         while (true) {
-            float lastRight = groups.empty() ? start.x + start.w : groups.back().right();
-            float lastTop = groups.empty() ? start.top : groups.back().top;
+            float lastRight; // right pos. of last thing ball was on (i.e. is currently on)
+            float lastTop; // top pos. of last thing ball was on (i.e. is currently on)
+
+            if (groups.empty()) {
+                lastRight = start.x + start.w;
+                lastTop = start.top;
+            } else {
+                lastRight = groups.back().right();
+                lastTop = groups.back().top;
+            }
+
             if (lastRight > limit) break;
-            // Never two FALSE pairs in a row: a double jump clears only one pair.
+
+            // Avoid two FALSE pairs in a row
             bool prevFalse = !groups.empty() && !groups.back().result();
-            float lastHalfW = (groups.empty() ? GROUP_W : groups.back().width()) / 2;
+
+            // Creating the next pair + add it to end of list
+            float lastHalfW; // half width of previous thing
+
+            if (groups.empty()) {
+                lastHalfW = GROUP_W;
+            } else {
+                lastHalfW = groups.back().width() / 2;
+            }
+
+            // make the pair, lastRight - lastHalfW because we want middle of previous pair
+            // Why: RULE - if you jump from middle of previous pair, you will land at the start of the next
             groups.push_back(makeGroup(lastRight - lastHalfW, lastTop, prevFalse));
         }
     }
 
-    // Horizontal distance a single jump covers when landing `rise` px higher.
+    // Horizontal distance a single jump covers when landing 'rise' px higher
     static float jumpDist(float rise) {
         float airTime = (JUMP_V + std::sqrt(JUMP_V * JUMP_V - 2 * GRAVITY * rise)) / GRAVITY;
         return SPEED * airTime;
     }
 
-    // prevMid: the middle of the previous pair. Jumping from there lands on this one's start.
+    // prevMid = middle of previous pair
+    // prevTop = top of previous pair
+    // mustBeTrue = true if last pair was false (prevFalse) - one case where new pair has to be true
     Group makeGroup(float prevMid, float prevTop, bool mustBeTrue) {
-        std::uniform_real_distribution<float> step(-MAX_STEP, MAX_STEP);
-        std::bernoulli_distribution coin(0.5);
+
+        // creating objects for distributions
+        std::uniform_real_distribution<float> step(-MAX_STEP, MAX_STEP); // equal chance to 2*MAX_STEP steps
+        std::bernoulli_distribution coin(0.5); // gives 50/50 chance
+        std::uniform_int_distribution<int> pickOp(0, 4); // 5 steps, for opcode
+
+        // new group
         Group g{};
-        g.top = std::clamp(prevTop + step(rng), MIN_TOP, MAX_TOP);
-        g.x = prevMid + jumpDist(prevTop - g.top);
-        std::uniform_int_distribution<int> pickOp(0, 4);
+        g.top = std::clamp(prevTop + step(rng), MIN_TOP, MAX_TOP); // clamp keeps a value inside a range (returns low / high if value generated too low / high)
+        g.x = prevMid + jumpDist(prevTop - g.top); // jumpDist = horizontal dist. a single dist can cover when jumping 'rise' px higher
+
+        // rng = random number generator
         do {
-            g.a = coin(rng);
-            g.b = coin(rng);
+            g.a = coin(rng); // true / false
+            g.b = coin(rng); // true / false
             g.op = static_cast<Op>(pickOp(rng));
         } while (mustBeTrue && !g.result());
+
         return g;
     }
 
+    // Changes pages depending on if space / up pressed
     void jump() {
+
+        // if on rules, move to title
         if (mode == Mode::Rules) {
             mode = Mode::Title;
             return;
         }
+
+        // if on title, reset and move to playing
         if (mode == Mode::Title) {
             reset();
             mode = Mode::Playing;
             return;
         }
+
+        // if on gameover, reset and go to playing
         if (mode == Mode::GameOver) {
-            if (gameOverTimer > 0.4f) {
+            if (gameOverTimer > 0.4f) { // short timer to avoid restarting by accidental click meant to jump
                 reset();
                 mode = Mode::Playing;
             }
             return;
         }
-        if (doomed || jumps <= 0) return;
-        vy = jumps == MAX_JUMPS ? -JUMP_V : -AIR_JUMP_V;
+
+        // perform the actual jump
+        if (doomed || jumps <= 0) return; // jumps <= 0 means you've used up all your jumps
+
+        // vy = vertical speed, negative means up
+        // if you have all your jumps, you're on the ground, this is the first jump so uses JUMP_V
+        // else it's a second jump mid-air, so uses AIR_JUMP_V
+        if (jumps == MAX_JUMPS) {
+            vy = -JUMP_V;
+        } else {
+            vy = -AIR_JUMP_V;
+        }
+    
         --jumps;
-        squashVel -= 7.0f;  // spring up tall
+
+        // Stretch player tall sprite due to jump
+        squashVel -= 7.0f;
+
+        // one jump, or two --> grouned = false
         grounded = false;
     }
 
+    // adds popups to popups vector
     void addPopup(const Group& g) {
         popups.push_back({g.expr(), g.x + g.width() / 2, g.top - 95, 0, g.result() ? GOOD : BAD});
     }
 
+    // state if you died
     void die(const std::string& title, const Group* cause) {
         mode = Mode::GameOver;
         gameOverTimer = 0;
+
         best = std::max(best, score);
+
         deathTitle = title;
-        if (cause) {
-            deathExpr = cause->expr();
-        }
+
+        if (cause) deathExpr = cause->expr();
+        else deathExpr = "TO THE VALLEY!";
     }
 
+    // UPDATE
     void update(float dt) {
+
+        // update time
         time += dt;
+
+        // update popups' time + y-location
         for (auto& p : popups) {
             p.t += dt;
             p.y -= 40 * dt;
         }
-        popups.erase(std::remove_if(popups.begin(), popups.end(), [](const Popup& p) { return p.t > 1.4f; }),
-                     popups.end());
 
+        // remove popups after a certain time (1.4 seconds old or older)
+        for (size_t i = 0; i < popups.size();) {
+            if (popups[i].t > 1.4f) {
+                popups.erase(popups.begin() + i);
+            } else {
+                ++i;
+            }
+        }
+
+        // update only gameOverTimer ßon gameover and return
         if (mode == Mode::GameOver) {
             gameOverTimer += dt;
             return;
         }
+
+        // do not update on anything except playing
         if (mode != Mode::Playing) return;
 
-        // Scroll the world (it stops if you crash, so the ball drops in place).
-        float dx = crashed ? 0.0f : SPEED * dt;
-        start.x -= dx;
+        // scroll the world
+        // it stops if you crash, so ball drops in place
+        float dx;
+        if (crashed) dx = 0.0f;
+        else dx = SPEED * dt;
+
+        start.x -= dx; // scroll the platform
+
         for (auto& g : groups) {
-            g.x -= dx;
-            if (g.state == Group::State::Blinking) {
+            g.x -= dx; // scroll all the pairs
+
+            if (g.state == Group::State::Blinking) { // if blinking, add to blink time
                 g.blinkTime += dt;
-                if (g.blinkTime >= BLINK_COUNT * BLINK_PERIOD) g.state = Group::State::Vanishing;
+
+                if (g.blinkTime >= BLINK_COUNT * BLINK_PERIOD) { // if blinktime too large, set to vanishing
+                    g.state = Group::State::Vanishing;
+                }
             }
+
             if (g.state == Group::State::Vanishing) {
-                g.fade = std::max(0.0f, g.fade - dt * 2.5f);
-                g.sink += 400 * dt;
+                g.fade = std::max(0.0f, g.fade - dt * 2.5f); // 1.0 (fully visible) --> -2.5 per second (i.e. pair disappears in 0.4 seconds)
+                g.sink += 400 * dt; // sink grows up 400 pixels per second (pair is drawn at top + sink so it slides down screen)
             }
         }
-        groups.erase(std::remove_if(groups.begin(), groups.end(), [](const Group& g) { return g.right() < -60; }),
-                     groups.end());
-        spawnUntil(W + 300);
 
-        // Player physics.
-        float prevBottom = y + PLAYER_R;
-        // Exact constant-acceleration step, so real jumps match jumpDist().
+        // eliminate groups too far off to the left
+        for (size_t i = 0; i < groups.size(); ) {
+            if (groups[i].right() < -60) {
+                groups.erase(groups.begin() + i);
+            } else {
+                ++i;
+            }
+        }
+        
+        spawnUntil(W + 300); // spawn new pairs
+
+        // PLAYER PHYSICS
+        float prevBottom = y + PLAYER_R; // where bottom of player was before this frame's movement - differentiates landing on top of pillar vs. hitting its side
+
+        // stuck to wall - hang to it for wallStick seconds
         if (wallStick > 0) {
-            wallStick -= dt;  // stuck to the wall: hang there for a moment
-        } else {
+            wallStick -= dt;
+        } 
+        
+        // else just fall
+        else {
             y += vy * dt + 0.5f * GRAVITY * dt * dt;
             vy += GRAVITY * dt;
         }
+
+        // animate all the drops
         for (auto& d : drops) {
             d.x += d.vx * dt;
             d.y += d.vy * dt;
             d.vy += GRAVITY * dt;
         }
+
         float left = PLAYER_X - PLAYER_R;
         float right = PLAYER_X + PLAYER_R;
 
-        bool supported = false;
+        bool supported = false; // tracks whether player is standing on something in this frame
+
+        // lambda - collide() - pl + pr = player left + player right edges
         auto collide = [&](float pl, float pr, float top, Group* g) {
+
+            // not lined up horizontally (player to left or right of column), do nothing
             if (right <= pl || left >= pr) return;
+
+            // if landed on top
             if (vy >= 0 && prevBottom <= top + 1 && y + PLAYER_R >= top) {
-                y = top - PLAYER_R;
-                if (!grounded) squashVel += vy * 0.012f;  // splat on landing
-                vy = 0;
-                supported = true;
-                if (!doomed) jumps = MAX_JUMPS;
-                if (g && g->state == Group::State::Pending) {
-                    if (g->result()) {
+
+                y = top - PLAYER_R; // snap player exactly onto surface
+                if (!grounded) squashVel += vy * 0.012f; // splat on landing (!grounded is true if player was in the air)
+                vy = 0; // stop falling
+                supported = true; // supported (player standing on something in this frame) = true
+
+                if (!doomed) jumps = MAX_JUMPS; // reset jumps
+
+                if (g && g->state == Group::State::Pending) { // player not landed on pair yet
+
+                    // if g result = true (correct landing), update popup values, state, score
+                    if (g->result()) { // returns a (operator) b (true / false)
                         addPopup(*g);
                         g->state = Group::State::Stayed;
                         g->scored = true;
                         ++score;
-                    } else {
-                        // FALSE: blink, then drop out from under you. No escaping.
+                    } 
+                    
+                    // if g result = false (wrong landing), blink and drop out
+                    else {
                         g->state = Group::State::Blinking;
                         doomed = true;
                         jumps = 0;
@@ -338,8 +484,13 @@ struct Game {
                         deathExpr = g->expr();
                     }
                 }
-            } else if (y + PLAYER_R > top + 2) {
-                // Splat against the side, hang for a beat, then slide off.
+
+            }
+            
+            // if did not land on top
+            else if (y + PLAYER_R > top + 2) {
+
+                // Splat against side + hang + slide off
                 crashed = doomed = true;
                 jumps = 0;
                 wallX = pl;
@@ -347,39 +498,65 @@ struct Game {
                 vy = 0;
                 squash = -0.4f;  // pancaked flat against the wall
                 squashVel = -12.0f;
+
                 std::uniform_real_distribution<float> spreadX(-280.0f, -60.0f);
                 std::uniform_real_distribution<float> spreadY(-420.0f, 120.0f);
                 std::uniform_real_distribution<float> size(2.0f, 4.5f);
-                for (int i = 0; i < 9; ++i) drops.push_back({pl, y, spreadX(rng), spreadY(rng), size(rng)});
+
+                // create all 9 drops
+                for (int i = 0; i < 9; ++i) {
+                    drops.push_back({pl, y, spreadX(rng), spreadY(rng), size(rng)}); // rng = random number generator
+                }
                 deathTitle = "CRASHED!";
             }
         };
 
+        // handles all contact with platforms (landing / standing, crashing into side, nothing nearby)
         if (!crashed) {
             collide(start.x, start.x + start.w, start.top, nullptr);
+
+            // checks player against every pair in level
             for (auto& g : groups) {
-                if (g.solid()) collide(g.x, g.right(), g.top, &g);
+                // g.solid() - skip pairs that are vanishing because you fall through those
+                // collide() - checks whether player is touching this pair, collide...
+                    // - lands you on it
+                    // - detects a crash into its side
+                    // - does nothing if pair not under / in front of you
+                if (g.solid()) collide(g.x, g.right(), g.top, &g); 
+
+                // if pair causes a crash, stop loop
                 if (crashed) break;
             }
         }
+        
         grounded = supported;
 
-        // Underdamped spring so the blob wobbles several times before settling.
+        // making blob underdamped - so wobbles several times before settling
         constexpr float STIFFNESS = 700.0f;
         constexpr float DAMPING = 5.0f;
+
         squashVel += (-STIFFNESS * squash - DAMPING * squashVel) * dt;
-        float maxSquash = crashed ? 0.7f : 0.45f;
+
+        float maxSquash;
+        if (crashed) {
+            maxSquash = 0.7f;
+        } else {
+            maxSquash = 0.45f;
+        }
+
         squash = std::clamp(squash + squashVel * dt, -maxSquash, maxSquash);
+
         roll += dx / PLAYER_R;
 
+        // go through all groups, and clearing a pair (by landing or jumping over, is worth a point)
         for (auto& g : groups) {
-            // Clearing a pair (by landing or jumping over) is worth a point.
             if (!doomed && !g.scored && g.right() < left) {
                 g.scored = true;
                 ++score;
             }
         }
 
+        // if top of ball below botto of window, gameOver (either by crash or falling without touching)
         if (y - PLAYER_R > H) {
             if (doomed) {
                 mode = Mode::GameOver;
@@ -390,9 +567,9 @@ struct Game {
             }
         }
     }
-};
+}; // Game
 
-// ---------- drawing helpers ----------
+// ---------------------------------- Drawing Helpers ----------------------------------
 
 void fillEllipse(SDL_Renderer* r, float cx, float cy, float rx, float ry) {
     for (int dy = static_cast<int>(-ry); dy <= static_cast<int>(ry); ++dy) {
@@ -713,6 +890,8 @@ void frame(App& app) {
 }
 
 }  // namespace
+
+// ---------------------------------- Drawing Helpers ----------------------------------
 
 int main(int, char*[]) {
     if (SDL_Init(SDL_INIT_VIDEO) != 0) {
