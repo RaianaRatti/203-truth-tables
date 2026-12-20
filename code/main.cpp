@@ -1,5 +1,8 @@
 #include <SDL.h>
 #include <SDL_image.h>
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+#endif
 
 #include <algorithm>
 #include <cmath>
@@ -8,6 +11,7 @@
 #include <vector>
 
 #include "font.h"
+#include "icons.h"
 
 namespace {
 
@@ -332,7 +336,7 @@ struct Game {
     
         --jumps;
 
-        // Stretch player tall sprite due to jump
+        // Stretch player tall due to jump
         squashVel -= 7.0f;
 
         // one jump, or two --> grouned = false
@@ -571,64 +575,124 @@ struct Game {
 
 // ---------------------------------- Drawing Helpers ----------------------------------
 
+// Draws a filled oval (for player) - 
+    // r = point to SDL's renderer (0bject that does al the drawing onto the game window)
+    // cx, cy = center
+    // rx = horizontal radius, ry = vertical radius
 void fillEllipse(SDL_Renderer* r, float cx, float cy, float rx, float ry) {
-    for (int dy = static_cast<int>(-ry); dy <= static_cast<int>(ry); ++dy) {
+    int ry_int = static_cast<int>(ry);
+
+    // draw oval as stack of horizontal lines, one per pixel row, from top (-ry) to bottom (ry)
+    for (int dy = -ry_int; dy <= ry_int; ++dy) {
+
+        // how far this row is from the center as a fraction (-1 = top, 1 = bottom)
         float t = dy / ry;
-        float half = rx * std::sqrt(std::max(0.0f, 1 - t * t));
+
+        // how wide oval is on this row - from ellipse equation
+        float half = rx * std::sqrt(std::max(0.0f, 1 - t * t)); 
+
+        // draw line
+            // 1st argument = renderer to draw with
+            // 2nd + 3rd = start point (cx - half, cy + dy)
+            // 4th + 5th = end point (cx + half, cy + dy)
         SDL_RenderDrawLineF(r, cx - half, cy + dy, cx + half, cy + dy);
     }
 }
 
+// Outlines a rectangle (for pillars)
 void outlineRect(SDL_Renderer* r, SDL_FRect rc, int thickness) {
     for (int i = 0; i < thickness; ++i) {
-        SDL_FRect o{rc.x + i, rc.y + i, rc.w - 2 * i, rc.h - 2 * i};
+
+        // SDL_FRect = struct that describes rectangle using coordinates
+        SDL_FRect o {
+            rc.x + i, // left edge
+            rc.y + i, // top edge
+            rc.w - 2 * i, // width
+            rc.h - 2 * i // height
+        };
+
+        // renders rectangle
         SDL_RenderDrawRectF(r, &o);
     }
 }
 
-Uint8 a8(float a) { return static_cast<Uint8>(std::clamp(a, 0.0f, 255.0f)); }
+// takes float and turns it into valid 8-bit color value (Uint8, 0-255)
+Uint8 a8(float a) {
+    return static_cast<Uint8>(std::clamp(a, 0.0f, 255.0f));
+}
 
+// draws pillar
 void drawPillar(SDL_Renderer* r, float x, float top, float w, bool value, float fade, SDL_Color outline) {
+
+    // describes rectangle rc
     SDL_FRect rc{x, top, w, H - top + 10};
+
+    // value = bool that represents value of pillar (true / false) - this choses color of pillar
     if (value) {
-        SDL_SetRenderDrawColor(r, 8, 10, 16, a8(255 * fade));
+        SDL_SetRenderDrawColor(r, 8, 10, 16, a8(255 * fade)); // if true, opaque (black)
     } else {
-        SDL_SetRenderDrawColor(r, 200, 225, 255, a8(38 * fade));
+        SDL_SetRenderDrawColor(r, 200, 225, 255, a8(38 * fade)); // else, 15% opaque (black)
     }
+
+    // render pillar (solid rectangle with set color)
     SDL_RenderFillRectF(r, &rc);
-    SDL_SetRenderDrawColor(r, outline.r, outline.g, outline.b, a8((value ? 255 : 170) * fade));
+
+    // set color of outline - arguments = renderer, red, green, blue value of outline, alpha value of outlkne
+    int alpha_value;
+
+    if (value == 255) alpha_value = a8(170 * fade);
+    else alpha_value = a8(value);
+
+    SDL_SetRenderDrawColor(r, outline.r, outline.g, outline.b, alpha_value);
+
+    // draw outline of rectangle
     outlineRect(r, rc, 2);
 }
 
+// draws a group
 void drawGroup(SDL_Renderer* r, const Group& g) {
+    
+    // sink (downward movement when pillar disappearing) affects top of group
     float top = g.top + g.sink;
     float alpha = g.fade * (g.blinkOn() ? 1.0f : 0.1f);
-    SDL_Color outline = g.state == Group::State::Stayed ? GOOD : OUTLINE;
-    SDL_Color c = WHITE;
-    c.a = a8(255 * alpha);
-    std::string op(1, g.symbol());
-    int cx = static_cast<int>(g.x + g.width() / 2);
 
+    // picks color for pillar pair based on whether player landed on it correctly (green vs light blue)
+    SDL_Color outline;
+    
+    if (g.state == Group::State::Stayed) outline = GOOD;
+    else outline = OUTLINE;
+
+    SDL_Color c = WHITE; // color variable c
+    c.a = a8(255 * alpha); // set c's alpha value
+    std::string op(1, g.symbol()); // turns operator's single character into std::string
+    int cx = static_cast<int>(g.x + g.width() / 2); // find horizontal center of pair
+
+    // NOT - special case
     if (g.op == Op::Not) {
-        // One pole with the ¬ drawn on its face.
+
+        // one pole
         drawPillar(r, g.x, top, NOT_W, g.a, alpha, outline);
+
+        // with the ¬ drawn on its face
         font::drawTextCentered(r, op, cx, static_cast<int>(top + 10), 6, c);
         return;
     }
+
+    // draw both the pillars
     drawPillar(r, g.x, top, PILLAR_W, g.a, alpha, outline);
     drawPillar(r, g.x + PILLAR_W + INNER_GAP, top, PILLAR_W, g.b, alpha, outline);
-    // Biggest scale that fits the symbol in the gap (arrows are wider).
-    int scale = std::min(6, static_cast<int>(INNER_GAP - 4) / font::glyphWidth(g.symbol()));
-    font::drawTextCentered(r, op, cx, static_cast<int>(top + 8 + (6 - scale) * 3.5f), scale, c);
-}
 
-void drawPlayer(SDL_Renderer* r, SDL_Texture* sprite, const Game& game) {
-    if (sprite) {
-        SDL_FRect dst{PLAYER_X - PLAYER_R * 1.4f, game.y - PLAYER_R * 1.4f, PLAYER_R * 2.8f, PLAYER_R * 2.8f};
-        SDL_RenderCopyF(r, sprite, nullptr, &dst);
-        return;
-    }
-    // Placeholder black blob: spring jiggle, plus a stretch from vertical speed.
+    // biggest scale that fits the symbol in the gap - need this as arrows are wider
+    int scale = std::min(6, static_cast<int>(INNER_GAP - 4) / font::glyphWidth(g.symbol()));
+
+    // draw the text (centered now)
+    font::drawTextCentered(r, op, cx, static_cast<int>(top + 8 + (6 - scale) * 3.5f), scale, c);
+} // drawGroup
+
+// draw player
+void drawPlayer(SDL_Renderer* r, const Game& game) {
+
+    // Black blob
     float stretch = std::clamp(-std::abs(game.vy) / 3000.0f, -0.15f, 0.0f);
     float idle = game.grounded ? 0.05f * std::sin(game.time * 14) : 0.0f;
     float limit = game.crashed ? 0.75f : 0.5f;
@@ -642,6 +706,7 @@ void drawPlayer(SDL_Renderer* r, SDL_Texture* sprite, const Game& game) {
         cy = game.y;
     }
 
+    // render the drops
     for (const auto& d : game.drops) {
         SDL_SetRenderDrawColor(r, OUTLINE.r, OUTLINE.g, OUTLINE.b, 255);
         fillEllipse(r, d.x, d.y, d.r + 1.5f, d.r + 1.5f);
@@ -659,78 +724,56 @@ void drawPlayer(SDL_Renderer* r, SDL_Texture* sprite, const Game& game) {
     float dotY = cy + (ry - 5) * std::sin(game.roll);
     SDL_SetRenderDrawColor(r, 255, 255, 255, 255);
     fillEllipse(r, dotX, dotY, 2.5f, 2.5f);
-}
+
+} // drawPlayer
 
 constexpr int PANEL_W = 480;
 constexpr int PANEL_X = (W - PANEL_W) / 2;
 
+// draw panel (title, rules, etc.)
 void drawPanel(SDL_Renderer* r, int y, int h) {
-    SDL_SetRenderDrawColor(r, 4, 10, 22, 200);
-    SDL_Rect rc{PANEL_X, y, PANEL_W, h};
-    SDL_RenderFillRect(r, &rc);
-    SDL_SetRenderDrawColor(r, OUTLINE.r, OUTLINE.g, OUTLINE.b, 255);
-    SDL_RenderDrawRect(r, &rc);
+    SDL_SetRenderDrawColor(r, 4, 10, 22, 200); // set inner color
+    SDL_Rect rc{PANEL_X, y, PANEL_W, h}; // create rectangle
+    SDL_RenderFillRect(r, &rc); // fill rectangle with inner color
+    SDL_SetRenderDrawColor(r, OUTLINE.r, OUTLINE.g, OUTLINE.b, 255); // set outline color
+    SDL_RenderDrawRect(r, &rc); // draw outline
 }
 
+// draw legend pillar
 void drawLegendPillar(SDL_Renderer* r, int x, int y, bool value) {
-    SDL_FRect rc{static_cast<float>(x), static_cast<float>(y), 26, 40};
+
+    SDL_FRect rc {static_cast<float>(x), static_cast<float>(y), 26, 40};
+
     if (value) {
         SDL_SetRenderDrawColor(r, 8, 10, 16, 255);
     } else {
         SDL_SetRenderDrawColor(r, 200, 225, 255, 38);
     }
-    SDL_RenderFillRectF(r, &rc);
-    SDL_SetRenderDrawColor(r, OUTLINE.r, OUTLINE.g, OUTLINE.b, value ? 255 : 170);
-    outlineRect(r, rc, 2);
+
+    SDL_RenderFillRectF(r, &rc); // render rectangle
+    SDL_SetRenderDrawColor(r, OUTLINE.r, OUTLINE.g, OUTLINE.b, value ? 255 : 170); // set outline color
+    outlineRect(r, rc, 2); // render outline
 }
 
-// Open book icon in the top-right of the title screen; opens the rules.
-// '#' = outline, 'p' = page, '-' = a line of text.
-constexpr const char* BOOK[] = {
-    "..###.....###..",
-    ".#ppp##.##ppp#.",
-    ".#p--pp#pp--p#.",
-    ".#ppppp#ppppp#.",
-    ".#p---p#p---p#.",
-    ".#ppppp#ppppp#.",
-    ".#p---p#p---p#.",
-    ".#ppppp#ppppp#.",
-    "##pppp###pppp##",
-    "#.####.#.####.#",
-    ".######.######.",
-};
+// Book icon in the top-right of the title screen; opens the rules.
 constexpr int BOOK_SCALE = 3;
-constexpr SDL_Rect BOOK_RECT{W - 15 * BOOK_SCALE - 20, 20, 15 * BOOK_SCALE, 11 * BOOK_SCALE};
-
-void drawBook(SDL_Renderer* r, bool hover) {
-    SDL_Color outline = hover ? WHITE : OUTLINE;
-    SDL_Color page{20, 35, 60, 235};
-    SDL_Color text = hover ? GOOD : WHITE;
-    for (int row = 0; row < 11; ++row) {
-        for (int col = 0; BOOK[row][col]; ++col) {
-            char ch = BOOK[row][col];
-            if (ch == '.') continue;
-            SDL_Color c = ch == '#' ? outline : ch == 'p' ? page : text;
-            SDL_SetRenderDrawColor(r, c.r, c.g, c.b, c.a);
-            SDL_Rect px{BOOK_RECT.x + col * BOOK_SCALE, BOOK_RECT.y + row * BOOK_SCALE, BOOK_SCALE, BOOK_SCALE};
-            SDL_RenderFillRect(r, &px);
-        }
-    }
-}
+constexpr SDL_Rect BOOK_RECT {W - icons::BOOK_W * BOOK_SCALE - 20, 20, icons::BOOK_W * BOOK_SCALE,icons::BOOK_H * BOOK_SCALE};
+constexpr SDL_Color BOOK_PAGE{20, 35, 60, 235};
 
 bool overBook(int x, int y) {
-    SDL_Point p{x, y};
-    SDL_Rect hit{BOOK_RECT.x - 8, BOOK_RECT.y - 8, BOOK_RECT.w + 16, BOOK_RECT.h + 16};
+    SDL_Point p {x, y};
+    SDL_Rect hit {BOOK_RECT.x - 8, BOOK_RECT.y - 8, BOOK_RECT.w + 16, BOOK_RECT.h + 16};
     return SDL_PointInRect(&p, &hit);
 }
 
 void drawRules(SDL_Renderer* r) {
     drawPanel(r, 150, 330);
+
     font::drawTextCentered(r, "HOW TO PLAY", W / 2, 180, 5, WHITE);
-    font::drawTextCentered(r, "LAND ON PILLARS THAT ARE TRUE.", W / 2, 260, 2, WHITE);
+    font::drawTextCentered(r, "LAND ON PILLARS THAT ARE TRUE", W / 2, 260, 2, WHITE);
     font::drawTextCentered(r, "FALSE ONES VANISH - JUMP OVER!", W / 2, 295, 2, WHITE);
-    font::drawTextCentered(r, "SPACE / CLICK TO JUMP (X2)", W / 2, 350, 2, OUTLINE);
-    font::drawTextCentered(r, "CLICK OR PRESS SPACE TO GO BACK", W / 2, 430, 2, GOOD);
+    font::drawTextCentered(r, "CLICK SPACE TO JUMP", W / 2, 350, 2, OUTLINE);
+    font::drawTextCentered(r, "CLICK SPACE TO GO BACK", W / 2, 430, 2, GOOD);
 }
 
 void drawTitle(SDL_Renderer* r, bool bookHover) {
@@ -744,7 +787,9 @@ void drawTitle(SDL_Renderer* r, bool bookHover) {
 
     const std::pair<char, const char*> ops[] = {
         {OR_SYM, "OR"}, {AND_SYM, "AND"}, {IMPLIES_SYM, "IMPLIES"}, {IFF_SYM, "IFF"}, {NOT_SYM, "NOT"}};
+
     int oy = 250;
+    
     for (const auto& [sym, name] : ops) {
         font::drawTextCentered(r, std::string(1, sym), PANEL_X + 265, oy, 3, WHITE);
         font::drawText(r, std::string("= ") + name, PANEL_X + 300, oy, 3, WHITE);
@@ -755,7 +800,7 @@ void drawTitle(SDL_Renderer* r, bool bookHover) {
         font::drawTextCentered(r, "PRESS SPACE TO START", W / 2, 465, 2, GOOD);
     }
 
-    drawBook(r, bookHover);
+    icons::drawBook(r, BOOK_RECT.x, BOOK_RECT.y, BOOK_SCALE, bookHover ? WHITE : OUTLINE, BOOK_PAGE, bookHover ? GOOD : WHITE);
 }
 
 void drawGameOver(SDL_Renderer* r, const Game& g) {
@@ -767,6 +812,7 @@ void drawGameOver(SDL_Renderer* r, const Game& g) {
 
 void drawHud(SDL_Renderer* r, const Game& g) {
     font::drawTextCentered(r, std::to_string(g.score), W / 2, 40, 6, WHITE);
+    
     // Jump pips: how many jumps are left.
     for (int i = 0; i < MAX_JUMPS; ++i) {
         SDL_Rect pip{20 + i * 22, 20, 14, 14};
@@ -810,7 +856,6 @@ struct App {
     SDL_Renderer* renderer = nullptr;
     SDL_Texture* background = nullptr;
     SDL_Rect bgSrc{0, 0, 0, 0};
-    SDL_Texture* sprite = nullptr;
     Game game;
     Uint64 last = 0;
     bool running = true;
@@ -872,7 +917,7 @@ void frame(App& app) {
         outlineRect(renderer, startRc, 2);
 
         for (const auto& g : game.groups) drawGroup(renderer, g);
-        drawPlayer(renderer, app.sprite, game);
+        drawPlayer(renderer, game);
 
         for (const auto& p : game.popups) {
             SDL_Color c = p.color;
@@ -887,11 +932,11 @@ void frame(App& app) {
     if (game.mode == Mode::GameOver) drawGameOver(renderer, game);
 
     SDL_RenderPresent(renderer);
-}
+} // frame
 
-}  // namespace
+} // namespace
 
-// ---------------------------------- Drawing Helpers ----------------------------------
+// ---------------------------------- Main ----------------------------------
 
 int main(int, char*[]) {
     if (SDL_Init(SDL_INIT_VIDEO) != 0) {
@@ -929,15 +974,12 @@ int main(int, char*[]) {
         bgSrc.y = std::clamp(bgSrc.h * 5 / 24, 0, bgSrc.h - bandH);
         bgSrc.h = bandH;
     }
-    // Drop a PNG here to replace the placeholder blob.
-    SDL_Texture* sprite = IMG_LoadTexture(renderer, imagePath("player.png").c_str());
 
     static App app;  // static: outlives main() when the browser drives the loop
     app.window = window;
     app.renderer = renderer;
     app.background = background;
     app.bgSrc = bgSrc;
-    app.sprite = sprite;
     app.game.reset();
     app.last = SDL_GetPerformanceCounter();
 
@@ -947,8 +989,6 @@ int main(int, char*[]) {
 #else
     while (app.running) frame(app);
 #endif
-
-    if (sprite) SDL_DestroyTexture(sprite);
     if (background) SDL_DestroyTexture(background);
     SDL_DestroyRenderer(renderer);
     SDL_DestroyWindow(window);
